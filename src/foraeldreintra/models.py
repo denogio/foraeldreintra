@@ -203,6 +203,7 @@ class Conversation(_Model):
     is_unread: bool = False
     has_attachments: bool = False
     preview: str | None = None
+    latest_inbox_message_id: int = 0
 
 
 @dataclass(frozen=True, slots=True)

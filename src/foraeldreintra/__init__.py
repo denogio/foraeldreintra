@@ -29,7 +29,7 @@ from .models import (
 )
 from .weekplan_tasks import extract_tasks, llm_prompt, tasks_from_llm
 
-__version__ = "0.1.1"
+__version__ = "0.2.0"
 
 __all__ = [
     "AuthenticationError",

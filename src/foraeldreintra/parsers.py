@@ -559,6 +559,7 @@ def _conversation(raw: dict[str, Any]) -> Conversation:
         is_unread=bool(raw.get("IsUnread")),
         has_attachments=bool(raw.get("HasAttachments")),
         preview=preview,
+        latest_inbox_message_id=int(raw.get("LatestInboxMessageId") or 0),
     )
 
 

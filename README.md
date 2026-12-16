@@ -1,8 +1,9 @@
 # foraeldreintra
 
 Async Python client for **ForældreIntra** (SkoleIntra, the parent role on
-`<school>.m.skoleintra.dk`). Read-only: it never changes data at the school
-and does not mark messages as read.
+`<school>.m.skoleintra.dk`). Read-only, with one deliberate exception:
+`mark_read()` marks a message thread as read (or unread) at the school, the
+same as the web page does. Nothing else changes data at the school.
 
 It powers the Home Assistant integration
 [ha-foraeldreintra](https://github.com/denogio/ha-foraeldreintra), but has no
@@ -15,6 +16,7 @@ Home Assistant dependency.
 | Weekly plan (ugeplan) | `weekplan(child, week=None)` | `WeekPlan \| None` |
 | Timetable (skema) incl. substitutes | `timetable(child, week_of=None)` | `Timetable` |
 | Messages | `conversations(child)`, `search_messages(child, q)`, `thread(child, c)` | `Conversation` / `Message` |
+| Mark a thread as read/unread (writes) | `mark_read(child, c, read=True)` | `None` |
 | School calendar | `calendar_events(child, start, end)` | `list[CalendarEvent]` |
 | Monthly plans (SFO, club, café) | `monthly_plans(child)`, `monthly_plan(ref)` | `MonthlyPlanRef` / `MonthlyPlan` |
 | Attachments | `download(link)` | `bytes` |
@@ -99,6 +101,7 @@ foraeldreintra --child Anna homework
 foraeldreintra --json weekplan
 foraeldreintra timetable
 foraeldreintra messages
+foraeldreintra --child Anna mark-read <thread_id>   # the only command that writes
 foraeldreintra calendar --days 60
 foraeldreintra monthly-plans --parse --save ./planer
 ```
@@ -106,7 +109,8 @@ foraeldreintra monthly-plans --parse --save ./planer
 ## Notes
 
 - Only the parent role with username/password (not UNI-Login/MitID) is supported.
-- Requests use GET only after login; nothing is marked as read.
+- Requests use GET only after login. The one exception is `mark_read()`, which
+  you call explicitly; reading a thread with `thread()` never marks it as read.
 - The data model is documented in [docs/interface-map.md](docs/interface-map.md).
 - Development: `uv sync --extra pdf --group dev && uv run pytest`.
   Test fixtures are synthetic (the invented Bøgh family at `demo.m.skoleintra.dk`);

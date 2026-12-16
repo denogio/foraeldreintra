@@ -26,7 +26,10 @@ from .weekplan_tasks import extract_tasks
 
 
 def _parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(prog="foraeldreintra", description="Read data from ForældreIntra.")
+    p = argparse.ArgumentParser(
+        prog="foraeldreintra",
+        description="Read data from ForældreIntra (and mark messages as read).",
+    )
     p.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     p.add_argument(
         "--school",
@@ -49,6 +52,11 @@ def _parser() -> argparse.ArgumentParser:
     m = sub.add_parser("messages", help="newest message threads")
     m.add_argument("--search", help="search text instead of the inbox")
     m.add_argument("--open", action="store_true", help="also fetch each thread's messages")
+    mr = sub.add_parser(
+        "mark-read", help="mark a thread as read at the school (the only command that writes)"
+    )
+    mr.add_argument("thread_id", help="thread id, as shown by the messages command")
+    mr.add_argument("--unread", action="store_true", help="mark as unread instead")
     c = sub.add_parser("calendar", help="school calendar")
     c.add_argument("--days", type=int, default=30)
     mp = sub.add_parser("monthly-plans", help="monthly plans (PDF attachments in messages)")
@@ -108,6 +116,17 @@ async def _command(client: ForaeldreIntraClient, child: Child, args: argparse.Na
                 item["messages"] = [m.to_dict() for m in await client.thread(child, conv)]
             result.append(item)
         return result
+    if cmd == "mark-read":
+        conversation = next(
+            (c for c in await client.conversations(child) if c.thread_id == args.thread_id), None
+        )
+        if conversation is None:
+            return None
+        await client.mark_read(child, conversation, read=not args.unread)
+        after = next(
+            (c for c in await client.conversations(child) if c.thread_id == args.thread_id), None
+        )
+        return {"thread_id": args.thread_id, "is_unread": after.is_unread if after else None}
     if cmd == "calendar":
         today = datetime.now(TZ).date()
         events = await client.calendar_events(child, today, today + timedelta(days=args.days))

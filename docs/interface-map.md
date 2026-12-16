@@ -1,8 +1,9 @@
 # SkoleIntra interface map (parent role)
 
-What the library reads, and where. Everything is plain `GET` after login; the
-library never posts anything except the login form, so unread markers and
-read receipts are not changed. Examples use invented data.
+What the library reads, and where. Everything is plain `GET` after login. The
+library posts only the login form and, when you call `mark_read()`, the
+read-state update below. Reading a thread does not change unread markers or
+read receipts. Examples use invented data.
 
 `{C}` is the child's base path: `/parent/{id}/{slug}`, e.g.
 `/parent/1001/Anna_B%C3%B8gh`. Note that the homework/weekly-plan pages glue
@@ -97,7 +98,7 @@ Some teachers write free text instead of a table: `<p><strong>Dansk</strong></p>
 * Inbox: `{C}/messages/conversations` → JSON in
   `data-clientlogic-settings-MessageConversationsWithArchiveFunctionality`, key
   `Conversations`: `ThreadId`, `Subject`, `MessagesCount`, `LatestMessageId`,
-  `HasAttachments`, `Date` (`"7. dec."`), `IsUnread`, `UnreadMessagesCount`,
+  `LatestInboxMessageId`, `HasAttachments`, `Date` (`"7. dec."`), `IsUnread`, `UnreadMessagesCount`,
   `ProfileImageViewModel.Name/Initials`, `ThreadParticipantsString`,
   `HeadersOfThreadedMessages[].BodyPreview`.
 * Search: `{C}/messages/conversations/search?searchRequest=<text>` → JSON
@@ -108,6 +109,13 @@ Some teachers write free text instead of a table: `<p><strong>Dansk</strong></p>
   `AttachmentsLinks[]{HrefAttributeValue, Text}`, `Recipients{group: [{Name}]}`.
   Loading a thread this way does not mark it as read.
 * Attachments: `GET /file/messageattach/<id>/<name>`.
+* Mark as read/unread (the only write): `POST {C}/messages/UpdateMessagesReadState`
+  with `X-Requested-With: XMLHttpRequest` and a jQuery-style form body:
+  `selectionState[ThreadIds][]=<ThreadId>`, `selectionState[LatestMessageId]`,
+  `selectionState[LatestInboxMessageId]`, `isRead=true|false`. A message without
+  a thread sends `selectionState[MessageIds][]=<LatestInboxMessageId>` instead.
+  This is what the web page posts for "Markér som læst" (`skoleintra.js`,
+  `sendUpdateReadStateRequest`). The answer body is empty.
 * Paging (`getconversationsbypageindex`) answered HTTP 500 in our tests; the
   library uses search to reach older messages.
 

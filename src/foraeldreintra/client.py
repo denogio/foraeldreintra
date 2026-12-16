@@ -59,9 +59,11 @@ def normalize_school_url(value: str) -> str:
 
 
 class ForaeldreIntraClient:
-    """Read-only client for one parent login.
+    """Client for one parent login.
 
-    The client logs in lazily and renews an expired session once per request.
+    Everything is read-only except :meth:`mark_read`, the one call that changes
+    anything at the school. The client logs in lazily and renews an expired
+    session once per request.
     Use it as an async context manager when it owns its HTTP session::
 
         async with ForaeldreIntraClient("minskole", "user", "pass") as client:
@@ -137,7 +139,12 @@ class ForaeldreIntraClient:
             self._last_request = time.monotonic()
 
     async def _send(
-        self, method: str, url: str, *, data: dict[str, str] | None = None
+        self,
+        method: str,
+        url: str,
+        *,
+        data: dict[str, str] | None = None,
+        headers: dict[str, str] | None = None,
     ) -> tuple[int, str, str, bytes]:
         await self._wait_turn()
         try:
@@ -145,7 +152,7 @@ class ForaeldreIntraClient:
                 method,
                 url,
                 data=data,
-                headers=self._headers,
+                headers={**self._headers, **(headers or {})},
                 allow_redirects=True,
                 timeout=self._timeout,
                 max_line_size=_MAX_HEADER,
@@ -242,6 +249,25 @@ class ForaeldreIntraClient:
                 if status >= 400:
                     raise CommunicationError(f"HTTP {status} for {urlsplit(url).path}")
                 return body, content_type
+            if attempt == 1:
+                _LOGGER.debug("Session expired, logging in again")
+                self._logged_in = False
+                await self._ensure_login()
+        raise AuthenticationError("Session could not be renewed")
+
+    async def _post_ajax(self, path: str, data: dict[str, str]) -> bytes:
+        """POST like the web page's own jQuery calls, with one re-login on an expired session."""
+        url = self.base_url + path
+        await self._ensure_login()
+        for attempt in (1, 2):
+            status, final_url, content_type, body = await self._send(
+                "POST", url, data=data, headers={"X-Requested-With": "XMLHttpRequest"}
+            )
+            expired = status in (401, 403) or self._is_login_page(final_url, content_type, body)
+            if not expired:
+                if status >= 400:
+                    raise CommunicationError(f"HTTP {status} for {urlsplit(url).path}")
+                return body
             if attempt == 1:
                 _LOGGER.debug("Session expired, logging in again")
                 self._logged_in = False
@@ -365,7 +391,8 @@ class ForaeldreIntraClient:
         return parsers.parse_search(payload)
 
     async def thread(self, child: Child, conversation: Conversation) -> list[Message]:
-        """All messages in a thread. Reading does not change the unread state on the server."""
+        """All messages in a thread. Reading does not change the unread state on the server;
+        use :meth:`mark_read` for that."""
         path = (
             f"{child.path}/messages/conversations/loadmessagesforselectedconversation"
             f"?threadId={conversation.thread_id}"
@@ -375,6 +402,33 @@ class ForaeldreIntraClient:
         return parsers.parse_thread(
             await self._get_json(path), conversation.thread_id, self.base_url
         )
+
+    async def mark_read(
+        self, child: Child, conversation: Conversation, *, read: bool = True
+    ) -> None:
+        """Mark a whole thread as read at the school, or as unread with ``read=False``.
+
+        This is the only call that changes anything at the school. It sends the
+        same request as "Markér som læst" on the web page. Pass a conversation
+        from :meth:`conversations` or :meth:`search_messages`, which carries the
+        message ids the school expects.
+        """
+        data: dict[str, str]
+        if conversation.thread_id:
+            data = {
+                "selectionState[ThreadIds][]": conversation.thread_id,
+                "selectionState[LatestMessageId]": str(conversation.latest_message_id),
+                "selectionState[LatestInboxMessageId]": str(
+                    conversation.latest_inbox_message_id or conversation.latest_message_id
+                ),
+            }
+        else:
+            message_id = conversation.latest_inbox_message_id or conversation.latest_message_id
+            if not message_id:
+                raise ValueError("The conversation has neither a thread id nor a message id")
+            data = {"selectionState[MessageIds][]": str(message_id)}
+        data["isRead"] = "true" if read else "false"
+        await self._post_ajax(f"{child.path}/messages/UpdateMessagesReadState", data)
 
     async def download(self, attachment: Link | str) -> bytes:
         """Download a school file (message attachment, homework file …)."""

@@ -1,5 +1,6 @@
 import re
 from collections.abc import AsyncIterator, Iterator
+from dataclasses import replace
 from datetime import date, datetime
 
 import pytest
@@ -362,6 +363,88 @@ async def test_thread(client: ForaeldreIntraClient, mocked: aioresponses, anna: 
     }
     assert message.sender == "Karen Holm (KH)"
     assert len(message.attachments) == 2
+
+
+def _posted(mocked: aioresponses, path_end: str) -> list[dict[str, object]]:
+    return [
+        call.kwargs
+        for (method, url), calls in mocked.requests.items()
+        if method == "POST" and url.path.endswith(path_end)
+        for call in calls
+    ]
+
+
+async def test_inbox_carries_latest_inbox_message_id(
+    client: ForaeldreIntraClient, mocked: aioresponses, anna: Child
+) -> None:
+    mock_login(mocked)
+    first, second, _ = await _inbox(client, mocked, anna)
+    assert (first.latest_inbox_message_id, second.latest_inbox_message_id) == (0, 4999)
+
+
+async def test_mark_read_posts_the_web_pages_request(
+    client: ForaeldreIntraClient, mocked: aioresponses, anna: Child
+) -> None:
+    mock_login(mocked)
+    conversation = (await _inbox(client, mocked, anna))[1]
+    mocked.post(f"{CHILD_PATH}/messages/UpdateMessagesReadState", body="")
+    await client.mark_read(anna, conversation)
+    (sent,) = _posted(mocked, "/messages/UpdateMessagesReadState")
+    assert sent["data"] == {
+        "selectionState[ThreadIds][]": "9002",
+        "selectionState[LatestMessageId]": "5002",
+        "selectionState[LatestInboxMessageId]": "4999",
+        "isRead": "true",
+    }
+    assert sent["headers"]["X-Requested-With"] == "XMLHttpRequest"  # type: ignore[index]
+
+
+async def test_mark_unread_and_inbox_id_fallback(
+    client: ForaeldreIntraClient, mocked: aioresponses, anna: Child
+) -> None:
+    mock_login(mocked)
+    conversation = (await _inbox(client, mocked, anna))[0]
+    mocked.post(f"{CHILD_PATH}/messages/UpdateMessagesReadState", body="")
+    await client.mark_read(anna, conversation, read=False)
+    (sent,) = _posted(mocked, "/messages/UpdateMessagesReadState")
+    assert sent["data"]["selectionState[LatestInboxMessageId]"] == "5001"  # type: ignore[index]
+    assert sent["data"]["isRead"] == "false"  # type: ignore[index]
+
+
+async def test_mark_read_without_thread_uses_the_message_id(
+    client: ForaeldreIntraClient, mocked: aioresponses, anna: Child
+) -> None:
+    mock_login(mocked)
+    conversation = replace((await _inbox(client, mocked, anna))[1], thread_id="")
+    mocked.post(f"{CHILD_PATH}/messages/UpdateMessagesReadState", body="")
+    await client.mark_read(anna, conversation)
+    (sent,) = _posted(mocked, "/messages/UpdateMessagesReadState")
+    assert sent["data"] == {"selectionState[MessageIds][]": "4999", "isRead": "true"}
+
+
+async def test_mark_read_logs_in_again_when_the_session_expired(
+    client: ForaeldreIntraClient, mocked: aioresponses, anna: Child
+) -> None:
+    mock_login(mocked)
+    conversation = (await _inbox(client, mocked, anna))[0]
+    url = f"{CHILD_PATH}/messages/UpdateMessagesReadState"
+    mocked.post(url, status=302, headers={"Location": "/Account/IdpLogin"})
+    # The redirect target is fetched once, then the client logs in again.
+    mocked.get(LOGIN_URL, body=fixture_text("login.html"), content_type="text/html")
+    mock_login(mocked)
+    mocked.post(url, body="")
+    await client.mark_read(anna, conversation)
+    assert len(_posted(mocked, "/messages/UpdateMessagesReadState")) == 2
+
+
+async def test_mark_read_http_error_raises(
+    client: ForaeldreIntraClient, mocked: aioresponses, anna: Child
+) -> None:
+    mock_login(mocked)
+    conversation = (await _inbox(client, mocked, anna))[0]
+    mocked.post(f"{CHILD_PATH}/messages/UpdateMessagesReadState", status=500)
+    with pytest.raises(CommunicationError):
+        await client.mark_read(anna, conversation)
 
 
 async def _inbox(client: ForaeldreIntraClient, mocked: aioresponses, anna: Child) -> list:  # type: ignore[type-arg]
