@@ -97,3 +97,44 @@ def test_tasks_from_llm_accepts_dict(plan: WeekPlan) -> None:
 )
 def test_tasks_from_llm_invalid_returns_empty(plan: WeekPlan, answer: str) -> None:
     assert tasks_from_llm(plan, answer) == []
+
+
+def _one_day_plan(text: str, weekday: int = 1) -> WeekPlan:
+    from datetime import date, timedelta
+
+    from foraeldreintra.models import LessonPlan, WeekPlanDay
+
+    monday = date(2026, 12, 14)
+    return WeekPlan(
+        child_id="1",
+        child_name="Anna Bøgh",
+        week="51-2026",
+        title="Ugeplan",
+        class_name="1A",
+        url="",
+        days=[
+            WeekPlanDay(
+                date=monday + timedelta(days=i),
+                weekday="",
+                formatted_date="",
+                lessons=[LessonPlan("Matematik", text)] if i == weekday else [],
+            )
+            for i in range(5)
+        ],
+    )
+
+
+@pytest.mark.parametrize(
+    ("text", "weekday", "expected"),
+    [
+        ("Lektie: Øv tælleremsen til torsdag.", 1, "2026-12-17"),
+        ("Lektie: Læs s. 4 inden fredag.", 0, "2026-12-18"),
+        ("Lektie: Læs s. 4 til i morgen.", 2, "2026-12-17"),
+        ("Lektie: Læs s. 4 til mandag.", 3, "2026-12-21"),
+        ("Lektie: Læs s. 4 til tirsdag.", 1, "2026-12-22"),
+        ("Lektie: Læs s. 4.", 2, "2026-12-16"),
+    ],
+)
+def test_extract_tasks_homework_deadline(text: str, weekday: int, expected: str) -> None:
+    tasks = extract_tasks(_one_day_plan(text, weekday))
+    assert [t.date.isoformat() for t in tasks if t.date] == [expected]

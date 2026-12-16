@@ -46,6 +46,11 @@ _WEEKDAY_WORD = re.compile(
     r"\b(?:på|til|om|næste|på\s+næste)?\s*(mandag|tirsdag|onsdag|torsdag|fredag|lørdag|søndag)\b",
     re.IGNORECASE,
 )
+_DEADLINE = re.compile(
+    r"\b(?:til|inden|senest|før)\s+(?:på\s+|næste\s+)?"
+    r"(mandag|tirsdag|onsdag|torsdag|fredag|lørdag|søndag|i\s*morgen)\b",
+    re.IGNORECASE,
+)
 _NEEDS_CONTEXT = r"^(?:mangle[rs]?|de[tn]?|dem|disse|resten|hvis)\b"
 _PAGE_REF = r"\b(?:s|side|sider)\.?\s*\d|\bkapitel\b"
 _GENERIC_SUBJECTS = {"(uden angivelse af fag)", "generelt", "uden fag", ""}
@@ -72,6 +77,25 @@ def _week_dates(plan: WeekPlan) -> dict[int, date]:
     else:
         return {}
     return {i: monday + timedelta(days=i) for i in range(7)}
+
+
+def _deadline(text: str, day: date | None, dates: dict[int, date]) -> date | None:
+    """Due date from "til torsdag", "inden fredag", "til i morgen" in homework text.
+
+    Relative to the lesson ``day`` when known (the next such weekday after it),
+    otherwise the weekday in the plan's own week.
+    """
+    m = _DEADLINE.search(text)
+    if not m:
+        return None
+    word = re.sub(r"\s+", "", m.group(1).lower())
+    if word == "imorgen":
+        return day + timedelta(days=1) if day else None
+    weekday = WEEKDAYS[word]
+    if day is None:
+        return dates.get(weekday)
+    ahead = (weekday - day.weekday()) % 7 or 7
+    return day + timedelta(days=ahead)
 
 
 def _subject(lesson: LessonPlan) -> str:
@@ -133,7 +157,9 @@ def extract_tasks(
                 ref = next((s for s in reversed(earlier) if re.search(_PAGE_REF, s, re.I)), None)
                 text = f"{ref or sentences[index - 1]} {sentence}"
             target = day
-            if target is None:
+            if is_homework and (due := _deadline(text, day, dates)):
+                target = due
+            elif target is None:
                 m = _WEEKDAY_WORD.search(text)
                 if m:
                     target = dates.get(WEEKDAYS[m.group(1).lower()])

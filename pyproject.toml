@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "foraeldreintra"
-version = "0.1.0"
+version = "0.1.1"
 description = "Async Python client for ForældreIntra / SkoleIntra (Danish school intranet): homework, weekly plans, timetables, messages, attachments, school calendar and monthly-plan PDFs."
 readme = "README.md"
 license = "MIT"
