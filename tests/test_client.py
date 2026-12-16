@@ -1,0 +1,477 @@
+import re
+from collections.abc import AsyncIterator, Iterator
+from datetime import date, datetime
+
+import pytest
+from aioresponses import aioresponses
+from conftest import BASE_URL, HOME_URL, fixture_text
+from pdf_factory import make_sfo_plan_pdf
+
+from foraeldreintra import client as client_module
+from foraeldreintra.client import (
+    ForaeldreIntraClient,
+    normalize_school_url,
+    pick_plan_attachments,
+    plan_kind,
+)
+from foraeldreintra.exceptions import (
+    AuthenticationError,
+    CommunicationError,
+    InvalidCredentialsError,
+    LayoutError,
+)
+from foraeldreintra.models import Child, Link
+from foraeldreintra.text import TZ
+
+CHILD_PATH = f"{BASE_URL}/parent/1001/Anna_B%C3%B8gh"
+ITEM_PATH = f"{BASE_URL}/parent/1001/Anna_B%C3%B8ghitem/weeklyplansandhomework"
+LOGIN_URL = f"{BASE_URL}/Account/IdpLogin"
+SAML_URL = f"{BASE_URL}/saml/acs"
+PLAN_PDF_URL = f"{BASE_URL}/file/messageattach/7001/SFO%20m%C3%A5nedsplan%20december%202026.pdf"
+
+
+def mock_login(mocked: aioresponses, *, times: int = 1) -> None:
+    """Register the whole login flow (login page, credentials POST, SAML POST, redirect home)."""
+    for _ in range(times):
+        mocked.get(LOGIN_URL, body=fixture_text("login.html"), content_type="text/html")
+        mocked.post(LOGIN_URL, body=fixture_text("saml_form.html"), content_type="text/html")
+        mocked.post(SAML_URL, status=302, headers={"Location": "/parent/1001/Anna_B%C3%B8gh/Index"})
+        mocked.get(HOME_URL, body=fixture_text("home.html"), content_type="text/html")
+
+
+def mock_html(
+    mocked: aioresponses, url: str | re.Pattern[str], name: str, **kwargs: object
+) -> None:
+    mocked.get(url, body=fixture_text(name), content_type="text/html", **kwargs)
+
+
+def mock_json(
+    mocked: aioresponses, url: str | re.Pattern[str], name: str, **kwargs: object
+) -> None:
+    mocked.get(url, body=fixture_text(name), content_type="application/json", **kwargs)
+
+
+@pytest.fixture
+async def client() -> AsyncIterator[ForaeldreIntraClient]:
+    async with ForaeldreIntraClient("demo", "forælder", "hemmeligt", request_interval=0) as c:
+        yield c
+
+
+@pytest.fixture
+def mocked() -> Iterator[aioresponses]:
+    with aioresponses() as m:
+        yield m
+
+
+class FrozenSaturday(datetime):
+    @classmethod
+    def now(cls, tz=None):  # type: ignore[no-untyped-def]
+        return cls(2026, 12, 19, 10, 0, tzinfo=tz)
+
+
+class FrozenWednesday(datetime):
+    @classmethod
+    def now(cls, tz=None):  # type: ignore[no-untyped-def]
+        return cls(2026, 12, 16, 10, 0, tzinfo=tz)
+
+
+# ----------------------------------------------------------------------------- helpers
+
+
+def test_normalize_school_url() -> None:
+    assert normalize_school_url("demo") == "https://demo.m.skoleintra.dk"
+    assert normalize_school_url("demo.m.skoleintra.dk/") == "https://demo.m.skoleintra.dk"
+    assert normalize_school_url("https://demo.m.skoleintra.dk/Account/x") == BASE_URL
+    with pytest.raises(ValueError):
+        normalize_school_url(" ")
+
+
+def test_constructor_requires_credentials() -> None:
+    with pytest.raises(ValueError):
+        ForaeldreIntraClient("demo", "", "x")
+
+
+def test_plan_kind() -> None:
+    assert plan_kind("Det sker i Café Solsikke i december") == "Café Solsikke"
+    assert plan_kind("Månedsplan fra SFO") == "SFO"
+    assert plan_kind("Klubben i december") == "Klub"
+    assert plan_kind("Månedsplan") == "Månedsplan"
+    assert plan_kind("café") == "Café"
+
+
+def test_pick_plan_attachments() -> None:
+    plan = Link("SFO månedsplan december 2026.pdf", "/file/a.pdf")
+    invitation = Link("Julefest invitation.pdf", "/file/b.pdf")
+    other = Link("Plan.pdf", "/file/c.pdf")
+    assert pick_plan_attachments([invitation, plan]) == [plan]
+    assert pick_plan_attachments([invitation, other], "Månedsplan") == [other]
+    assert pick_plan_attachments([other, Link("Plan2.pdf", "/file/d.pdf")], "Månedsplan") == []
+    assert pick_plan_attachments([other], "Noget andet") == []
+    assert pick_plan_attachments([Link("månedsplan.docx", "/file/e.docx")]) == []
+
+
+# ----------------------------------------------------------------------------- login
+
+
+async def test_login_flow_and_children(client: ForaeldreIntraClient, mocked: aioresponses) -> None:
+    mock_login(mocked)
+    children = await client.children()
+    assert [(c.id, c.name, c.class_name) for c in children] == [
+        ("1001", "Anna Bøgh", "1A"),
+        ("1002", "Jonas Bøgh", "4B"),
+        ("1003", "Lars Bøgh", "6A"),
+    ]
+    assert await client.children() is children  # cached
+    posts = [k for k in mocked.requests if k[0] == "POST"]
+    assert len(posts) == 2
+    credentials = mocked.requests[posts[0]][0].kwargs["data"]
+    assert credentials["__RequestVerificationToken"] == "demo-token-123"
+    assert credentials["RoleType"] == "Parent"
+    assert credentials["UserName"] == "forælder"
+
+
+async def test_wrong_password_raises(client: ForaeldreIntraClient, mocked: aioresponses) -> None:
+    mocked.get(LOGIN_URL, body=fixture_text("login.html"), content_type="text/html")
+    mocked.post(LOGIN_URL, body=fixture_text("login.html"), content_type="text/html")
+    with pytest.raises(InvalidCredentialsError):
+        await client.children()
+
+
+async def test_login_page_without_token_raises_layout_error(
+    client: ForaeldreIntraClient, mocked: aioresponses
+) -> None:
+    mocked.get(LOGIN_URL, body="<html></html>", content_type="text/html")
+    with pytest.raises(LayoutError):
+        await client.login()
+
+
+async def test_login_not_ending_on_parent_page_raises(
+    client: ForaeldreIntraClient, mocked: aioresponses
+) -> None:
+    mocked.get(LOGIN_URL, body=fixture_text("login.html"), content_type="text/html")
+    mocked.post(LOGIN_URL, body=fixture_text("saml_form.html"), content_type="text/html")
+    mocked.post(SAML_URL, body="<html>hej</html>", content_type="text/html")
+    with pytest.raises(AuthenticationError):
+        await client.login()
+
+
+async def test_http_error_raises_communication_error(
+    client: ForaeldreIntraClient, mocked: aioresponses, anna: Child
+) -> None:
+    mock_login(mocked)
+    mocked.get(f"{CHILD_PATH}/messages/conversations", status=500, body="fejl")
+    with pytest.raises(CommunicationError):
+        await client.conversations(anna)
+
+
+async def test_session_expiry_logs_in_again_once(
+    client: ForaeldreIntraClient, mocked: aioresponses, anna: Child
+) -> None:
+    mock_login(mocked)
+    diary_url = f"{ITEM_PATH}/diary"
+    mocked.get(diary_url, status=302, headers={"Location": "/Account/IdpLogin"})
+    # The redirect target is fetched once, then the client logs in again.
+    mocked.get(LOGIN_URL, body=fixture_text("login.html"), content_type="text/html")
+    mock_login(mocked)
+    mock_html(mocked, diary_url, "diary_overview.html")
+    mock_html(mocked, f"{ITEM_PATH}/diary/notes/4242", "diary_notes.html")
+    items = await client.homework(anna)
+    assert len(items) == 4
+    login_posts = [
+        k for k in mocked.requests if k[0] == "POST" and k[1].path == "/Account/IdpLogin"
+    ]
+    assert len(mocked.requests[login_posts[0]]) == 2  # logged in twice in total
+
+
+async def test_session_expiry_twice_gives_up(
+    client: ForaeldreIntraClient, mocked: aioresponses, anna: Child
+) -> None:
+    mock_login(mocked)
+    diary_url = f"{ITEM_PATH}/diary"
+    for _ in range(2):
+        mocked.get(diary_url, status=302, headers={"Location": "/Account/IdpLogin"})
+    mocked.get(LOGIN_URL, body=fixture_text("login.html"), content_type="text/html")
+    mock_login(mocked)
+    mocked.get(LOGIN_URL, body=fixture_text("login.html"), content_type="text/html")
+    with pytest.raises(AuthenticationError):
+        await client.homework(anna)
+
+
+# ----------------------------------------------------------------------------- pages
+
+
+async def test_homework(client: ForaeldreIntraClient, mocked: aioresponses, anna: Child) -> None:
+    mock_login(mocked)
+    mock_html(mocked, f"{ITEM_PATH}/diary", "diary_overview.html")
+    mock_html(mocked, f"{ITEM_PATH}/diary/notes/4242", "diary_notes.html")
+    items = await client.homework(anna)
+    assert [(i.date, i.subject) for i in items] == [
+        (date(2026, 12, 16), "Dansk"),
+        (date(2026, 12, 16), "Natur/teknologi"),
+        (date(2026, 12, 17), "Dansk"),
+        (date(2026, 12, 17), "Matematik"),
+    ]
+    assert items[2].day_attachments[0].url == f"{BASE_URL}/file/diary/123/Ugens%20dyr.docx"
+
+
+async def test_homework_without_diary_returns_empty(
+    client: ForaeldreIntraClient, mocked: aioresponses, anna: Child
+) -> None:
+    mock_login(mocked)
+    mocked.get(f"{ITEM_PATH}/diary", body="<html></html>", content_type="text/html")
+    assert await client.homework(anna) == []
+
+
+async def test_weekplan_for_given_week(
+    client: ForaeldreIntraClient, mocked: aioresponses, anna: Child
+) -> None:
+    mock_login(mocked)
+    mock_html(mocked, f"{ITEM_PATH}/item/class/51-2026", "weekplan_51.html")
+    plan = await client.weekplan(anna, week="51-2026")
+    assert plan is not None
+    assert plan.week == "51-2026"
+    assert len(plan.days) == 5
+
+
+async def test_weekplan_for_date(
+    client: ForaeldreIntraClient, mocked: aioresponses, anna: Child
+) -> None:
+    mock_login(mocked)
+    mock_html(mocked, f"{ITEM_PATH}/item/class/51-2026", "weekplan_51.html")
+    plan = await client.weekplan(anna, week=date(2026, 12, 17))
+    assert plan is not None
+    assert plan.week == "51-2026"
+
+
+async def test_weekplan_without_plan_returns_none(
+    client: ForaeldreIntraClient, mocked: aioresponses, anna: Child
+) -> None:
+    mock_login(mocked)
+    mock_html(mocked, f"{ITEM_PATH}/item/class/52-2026", "weekplan_null.html")
+    assert await client.weekplan(anna, week="52-2026") is None
+
+
+async def test_weekplan_newest_from_list(
+    client: ForaeldreIntraClient, mocked: aioresponses, anna: Child
+) -> None:
+    mock_login(mocked)
+    mock_html(mocked, f"{ITEM_PATH}/list", "weekplan_list.html")
+    mock_html(mocked, f"{ITEM_PATH}/item/class/51-2026", "weekplan_51.html")
+    plan = await client.weekplan(anna)
+    assert plan is not None
+    assert plan.week == "51-2026"
+
+
+async def test_weekplan_fallback_to_current_week(
+    client: ForaeldreIntraClient, mocked: aioresponses, anna: Child, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(client_module, "datetime", FrozenWednesday)
+    mock_login(mocked)
+    mock_html(mocked, f"{ITEM_PATH}/list", "weekplan_list_empty.html")
+    mock_html(mocked, f"{ITEM_PATH}/item/class/51-2026", "weekplan_51.html")
+    plan = await client.weekplan(anna)
+    assert plan is not None
+    assert plan.week == "51-2026"
+
+
+async def test_weekplan_fallback_tries_next_week_on_saturday(
+    client: ForaeldreIntraClient, mocked: aioresponses, anna: Child, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(client_module, "datetime", FrozenSaturday)
+    mock_login(mocked)
+    mock_html(mocked, f"{ITEM_PATH}/list", "weekplan_list_empty.html")
+    mock_html(mocked, f"{ITEM_PATH}/item/class/52-2026", "weekplan_null.html")
+    mock_html(mocked, f"{ITEM_PATH}/item/class/51-2026", "weekplan_51.html")
+    plan = await client.weekplan(anna)
+    assert plan is not None
+    assert plan.week == "51-2026"
+
+
+async def test_weekplan_page_without_app_returns_none(
+    client: ForaeldreIntraClient, mocked: aioresponses, anna: Child
+) -> None:
+    mock_login(mocked)
+    mocked.get(f"{ITEM_PATH}/item/class/49-2026", body="<html></html>", content_type="text/html")
+    assert await client.weekplan(anna, week="49-2026") is None
+
+
+async def test_timetable(client: ForaeldreIntraClient, mocked: aioresponses, anna: Child) -> None:
+    mock_login(mocked)
+    mock_html(
+        mocked, f"{CHILD_PATH}/schedules/schedule/scheme?weekStartDate=2026-12-14", "timetable.html"
+    )
+    table = await client.timetable(anna, date(2026, 12, 16))
+    assert table.week_start == date(2026, 12, 14)
+    assert len(table.lessons) == 5
+    assert table.lessons[1].substitute_text == "AB er vikar for KH"
+
+
+async def test_timetable_defaults_to_this_week(
+    client: ForaeldreIntraClient, mocked: aioresponses, anna: Child, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(client_module, "datetime", FrozenWednesday)
+    mock_login(mocked)
+    mock_html(
+        mocked, f"{CHILD_PATH}/schedules/schedule/scheme?weekStartDate=2026-12-14", "timetable.html"
+    )
+    assert (await client.timetable(anna)).week_start == date(2026, 12, 14)
+
+
+async def test_conversations(
+    client: ForaeldreIntraClient, mocked: aioresponses, anna: Child
+) -> None:
+    mock_login(mocked)
+    mock_html(mocked, f"{CHILD_PATH}/messages/conversations", "inbox.html")
+    conversations = await client.conversations(anna)
+    assert [c.thread_id for c in conversations] == ["9001", "9002", "9003"]
+
+
+async def test_search_messages(
+    client: ForaeldreIntraClient, mocked: aioresponses, anna: Child
+) -> None:
+    mock_login(mocked)
+    mock_json(
+        mocked,
+        re.compile(r".*/messages/conversations/search\?searchRequest=m%C3%A5nedsplan$"),
+        "search.json",
+    )
+    found = await client.search_messages(anna, "månedsplan")
+    assert [c.thread_id for c in found] == ["9001", "9002"]
+
+
+async def test_search_messages_non_json_raises(
+    client: ForaeldreIntraClient, mocked: aioresponses, anna: Child
+) -> None:
+    mock_login(mocked)
+    mocked.get(re.compile(r".*/search\?.*"), body="<html>nej</html>", content_type="text/html")
+    with pytest.raises(LayoutError):
+        await client.search_messages(anna, "x")
+
+
+async def test_thread(client: ForaeldreIntraClient, mocked: aioresponses, anna: Child) -> None:
+    mock_login(mocked)
+    mock_json(mocked, re.compile(r".*/loadmessagesforselectedconversation\?.*"), "thread.json")
+    conversation = (await _inbox(client, mocked, anna))[0]
+    (message,) = await client.thread(anna, conversation)
+    (url,) = [k[1] for k in mocked.requests if "loadmessages" in str(k[1])]
+    assert dict(url.query) == {
+        "threadId": "9001",
+        "takeFromRootMessageId": "5001",
+        "takeToMessageId": "0",
+        "searchRequest": "",
+    }
+    assert message.sender == "Karen Holm (KH)"
+    assert len(message.attachments) == 2
+
+
+async def _inbox(client: ForaeldreIntraClient, mocked: aioresponses, anna: Child) -> list:  # type: ignore[type-arg]
+    mock_html(mocked, f"{CHILD_PATH}/messages/conversations", "inbox.html")
+    return await client.conversations(anna)
+
+
+async def test_calendar_events(
+    client: ForaeldreIntraClient, mocked: aioresponses, anna: Child
+) -> None:
+    mock_login(mocked)
+    mock_json(mocked, re.compile(r".*/calendareventsource/SchoolEvents\?.*"), "calendar.json")
+    events = await client.calendar_events(anna, date(2026, 12, 14), date(2026, 12, 21))
+    assert [e.title for e in events] == ["Julefest i hallen", "Juleferie begynder"]
+    (url,) = [k[1] for k in mocked.requests if "SchoolEvents" in str(k[1])]
+    assert url.query["departmentIds"] == "[0]"
+    assert int(url.query["start"]) == int(datetime(2026, 12, 14, tzinfo=TZ).timestamp())
+    assert int(url.query["end"]) == int(datetime(2026, 12, 21, tzinfo=TZ).timestamp())
+
+
+# ----------------------------------------------------------------------------- monthly plans
+
+
+def mock_plan_threads(mocked: aioresponses) -> None:
+    mock_json(mocked, re.compile(r".*/messages/conversations/search\?.*"), "search.json")
+    mock_json(
+        mocked,
+        re.compile(r".*/loadmessagesforselectedconversation\?.*"),
+        "thread.json",
+        repeat=True,
+    )
+
+
+async def test_monthly_plans_picks_only_the_plan_pdf(
+    client: ForaeldreIntraClient, mocked: aioresponses, anna: Child
+) -> None:
+    mock_login(mocked)
+    mock_plan_threads(mocked)
+    refs = await client.monthly_plans(anna)
+    assert len(refs) == 1  # the invitation PDF is skipped, the second thread is a duplicate
+    ref = refs[0]
+    assert ref.attachment.title == "SFO månedsplan december 2026.pdf"
+    assert ref.kind == "SFO"
+    assert (ref.year, ref.month) == (2026, 12)
+    assert ref.thread_id == "9001"
+    assert ref.message_id == 5001
+    assert ref.sent_at == datetime(2026, 11, 30, 11, 25, tzinfo=TZ)
+    assert ref.child_name == "Anna Bøgh"
+
+
+async def test_monthly_plan_end_to_end(
+    client: ForaeldreIntraClient, mocked: aioresponses, anna: Child
+) -> None:
+    mock_login(mocked)
+    mock_plan_threads(mocked)
+    mocked.get(PLAN_PDF_URL, body=make_sfo_plan_pdf(), content_type="application/pdf")
+    (ref,) = await client.monthly_plans(anna)
+    plan = await client.monthly_plan(ref)
+    assert plan.kind == "SFO"
+    assert (plan.year, plan.month) == (2026, 12)
+    assert len(plan.days) == 31
+    assert plan.day(date(2026, 12, 3)).text.startswith("Julehygge")  # type: ignore[union-attr]
+    assert len(plan.other_pages) == 1
+
+
+# ----------------------------------------------------------------------------- download
+
+
+async def test_download_returns_bytes(client: ForaeldreIntraClient, mocked: aioresponses) -> None:
+    mock_login(mocked)
+    mocked.get(
+        f"{BASE_URL}/file/diary/123/Ugens%20dyr.docx",
+        body=b"DOCX-BYTES",
+        content_type="application/octet-stream",
+    )
+    link = Link("Ugens dyr.docx", f"{BASE_URL}/file/diary/123/Ugens%20dyr.docx")
+    assert await client.download(link) == b"DOCX-BYTES"
+
+
+async def test_download_accepts_relative_path(
+    client: ForaeldreIntraClient, mocked: aioresponses
+) -> None:
+    mock_login(mocked)
+    mocked.get(f"{BASE_URL}/file/x/a.pdf", body=b"%PDF", content_type="application/pdf")
+    assert await client.download("/file/x/a.pdf") == b"%PDF"
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://other.example.org/file/a.pdf",
+        "https://demo.m.skoleintra.dk.evil.example/file/a.pdf",
+        "/parent/1001/Anna_B%C3%B8gh/Index",
+        f"{BASE_URL}/Account/IdpLogin",
+    ],
+)
+async def test_download_refuses_foreign_hosts_and_other_paths(
+    client: ForaeldreIntraClient, mocked: aioresponses, url: str
+) -> None:
+    with pytest.raises(ValueError, match="Only"):
+        await client.download(url)
+    assert not mocked.requests  # nothing was fetched, not even the login page
+
+
+async def test_download_html_page_raises(
+    client: ForaeldreIntraClient, mocked: aioresponses
+) -> None:
+    mock_login(mocked)
+    mocked.get(
+        f"{BASE_URL}/file/x/a.pdf", body="<!DOCTYPE html><html></html>", content_type="text/html"
+    )
+    with pytest.raises(LayoutError):
+        await client.download("/file/x/a.pdf")

@@ -1,0 +1,31 @@
+[
+  {
+    "id": "evt1",
+    "title": "Juleferie begynder",
+    "start": "2026-12-18T00:00:00.0000000",
+    "end": "2026-12-19T00:00:00.0000000",
+    "startTimestamp": 1797548400,
+    "endTimestamp": 1797634800,
+    "allDay": true,
+    "description": "",
+    "location": []
+  },
+  {
+    "id": "evt2",
+    "title": "Julefest i hallen",
+    "start": "2026-12-17T09:00:00.0000000",
+    "end": "2026-12-17T11:30:00.0000000",
+    "startTimestamp": 1797494400,
+    "endTimestamp": 1797503400,
+    "allDay": false,
+    "description": "<p>Alle er velkomne.</p><p>Medbring en kage.</p>",
+    "location": [
+      {
+        "Name": "Hallen"
+      },
+      {
+        "Name": "Skolegården"
+      }
+    ]
+  }
+]

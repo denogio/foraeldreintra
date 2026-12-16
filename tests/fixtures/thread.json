@@ -1,0 +1,31 @@
+[
+  {
+    "Id": 5001,
+    "Subject": "Månedsplan fra SFO",
+    "BaseText": "<p>Kære forældre,</p><p>Her er <strong>månedsplanen</strong> for december.</p>",
+    "SenderName": "Karen Holm (KH)",
+    "SentReceivedDateText": "Mandag, 30. nov. 2026 11:25",
+    "AttachmentsLinks": [
+      {
+        "HrefAttributeValue": "/file/messageattach/7001/SFO%20m%C3%A5nedsplan%20december%202026.pdf",
+        "Text": "SFO månedsplan december 2026.pdf"
+      },
+      {
+        "HrefAttributeValue": "/file/messageattach/7002/Julefest%20invitation.pdf",
+        "Text": "Julefest invitation.pdf"
+      }
+    ],
+    "Recipients": {
+      "Forældre": [
+        {
+          "Name": "Anna Bøgh 1A"
+        }
+      ],
+      "Personale": [
+        {
+          "Name": "Bent Lund (BL)"
+        }
+      ]
+    }
+  }
+]

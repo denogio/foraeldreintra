@@ -1,0 +1,45 @@
+{
+  "Messages": [
+    {
+      "ThreadId": "9001",
+      "Subject": "Månedsplan fra SFO",
+      "MessagesCount": 1,
+      "LatestMessageId": 5001,
+      "HasAttachments": true,
+      "Date": "30. nov.",
+      "IsUnread": true,
+      "UnreadMessagesCount": 1,
+      "ProfileImageViewModel": {
+        "Name": "Karen Holm",
+        "Initials": "KH"
+      },
+      "ThreadParticipantsString": "Karen Holm, Anna Bøgh",
+      "HeadersOfThreadedMessages": [
+        {
+          "BodyPreview": "Kære forældre, her er månedsplanen for december."
+        }
+      ]
+    },
+    {
+      "ThreadId": "9002",
+      "Subject": "Julefest",
+      "MessagesCount": 2,
+      "LatestMessageId": 5002,
+      "HasAttachments": true,
+      "Date": "7. dec.",
+      "IsUnread": false,
+      "UnreadMessagesCount": 0,
+      "ProfileImageViewModel": {
+        "Name": "Bent Lund",
+        "Initials": "BL"
+      },
+      "ThreadParticipantsString": "Bent Lund, Anna Bøgh",
+      "HeadersOfThreadedMessages": [
+        {
+          "BodyPreview": "Invitation til julefest."
+        }
+      ]
+    }
+  ],
+  "OverallCountOfSearchResult": 2
+}
