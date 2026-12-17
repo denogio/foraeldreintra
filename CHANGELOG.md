@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.3.0 – 2026-12-17
+
+- `reply(child, conversation, text)` answers the sender of a thread, like
+  "Svar" on the web page, quoting the latest message the parent received.
+- `send_message(child, recipients, subject, text)` writes a new message to
+  staff or school management.
+- `message_recipients(child)` and the `Recipient` model: who the parent can
+  write to.
+- Both post the web page's own form once, are never retried, and raise
+  `CommunicationError` with the school's reason if it shows the form again.
+- CLI: `foraeldreintra --child <name> recipients`. The CLI cannot send.
+
 ## 0.2.0 – 2026-12-16
 
 - `mark_read(child, conversation, read=True)` marks a message thread as read

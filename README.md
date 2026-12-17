@@ -1,9 +1,10 @@
 # foraeldreintra
 
 Async Python client for **ForældreIntra** (SkoleIntra, the parent role on
-`<school>.m.skoleintra.dk`). Read-only, with one deliberate exception:
-`mark_read()` marks a message thread as read (or unread) at the school, the
-same as the web page does. Nothing else changes data at the school.
+`<school>.m.skoleintra.dk`). Read-only, with three deliberate exceptions that
+you call explicitly: `mark_read()` marks a message thread as read (or unread),
+and `reply()` and `send_message()` write to the school. Each sends the same
+request as the web page. Nothing else changes data at the school.
 
 It powers the Home Assistant integration
 [ha-foraeldreintra](https://github.com/denogio/ha-foraeldreintra), but has no
@@ -17,6 +18,9 @@ Home Assistant dependency.
 | Timetable (skema) incl. substitutes | `timetable(child, week_of=None)` | `Timetable` |
 | Messages | `conversations(child)`, `search_messages(child, q)`, `thread(child, c)` | `Conversation` / `Message` |
 | Mark a thread as read/unread (writes) | `mark_read(child, c, read=True)` | `None` |
+| Who you can write to | `message_recipients(child)` | `list[Recipient]` |
+| Reply to a thread (sends) | `reply(child, c, text)` | `None` |
+| Write a new message (sends) | `send_message(child, recipients, subject, text)` | `None` |
 | School calendar | `calendar_events(child, start, end)` | `list[CalendarEvent]` |
 | Monthly plans (SFO, club, café) | `monthly_plans(child)`, `monthly_plan(ref)` | `MonthlyPlanRef` / `MonthlyPlan` |
 | Attachments | `download(link)` | `bytes` |
@@ -83,6 +87,25 @@ words to dates. For harder plans, send `llm_prompt(plan)` to any LLM and turn
 the JSON answer into tasks with `tasks_from_llm(plan, answer)`. The library
 never calls an LLM itself.
 
+### Writing to the school
+
+`reply()` answers the sender of a thread, like "Svar" on the web page: the
+text goes above a quote of the latest message the parent received. Opening the
+reply form marks the thread as read. `send_message()` writes a new message to
+staff or school management from `message_recipients()`; the subject is limited
+to 50 characters. The text is plain text; blank lines become paragraphs.
+
+A message is posted once and never retried, so it cannot be sent twice. If
+the school shows the form again, the call raises `CommunicationError` with the
+school's reason. Attachments are not supported.
+
+```python
+teachers = await fi.message_recipients(child)
+karen = next(r for r in teachers if r.name == "Karen Holm")
+await fi.send_message(child, [karen], "Syg i dag", "Anna er syg i dag.\n\nHilsen Bøgh")
+await fi.reply(child, (await fi.conversations(child))[0], "Tak, det når vi.")
+```
+
 ### Monthly plans
 
 SFOs and clubs typically send a monthly plan as a PDF attachment.
@@ -101,6 +124,7 @@ foraeldreintra --child Anna homework
 foraeldreintra --json weekplan
 foraeldreintra timetable
 foraeldreintra messages
+foraeldreintra --child Anna recipients
 foraeldreintra --child Anna mark-read <thread_id>   # the only command that writes
 foraeldreintra calendar --days 60
 foraeldreintra monthly-plans --parse --save ./planer
@@ -109,8 +133,9 @@ foraeldreintra monthly-plans --parse --save ./planer
 ## Notes
 
 - Only the parent role with username/password (not UNI-Login/MitID) is supported.
-- Requests use GET only after login. The one exception is `mark_read()`, which
-  you call explicitly; reading a thread with `thread()` never marks it as read.
+- Requests use GET only after login. The exceptions are `mark_read()`,
+  `reply()` and `send_message()`, which you call explicitly; reading a thread
+  with `thread()` never marks it as read. The command line cannot send messages.
 - The data model is documented in [docs/interface-map.md](docs/interface-map.md).
 - Development: `uv sync --extra pdf --group dev && uv run pytest`.
   Test fixtures are synthetic (the invented Bøgh family at `demo.m.skoleintra.dk`);

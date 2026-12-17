@@ -1,8 +1,8 @@
 # SkoleIntra interface map (parent role)
 
 What the library reads, and where. Everything is plain `GET` after login. The
-library posts only the login form and, when you call `mark_read()`, the
-read-state update below. Reading a thread does not change unread markers or
+library posts only the login form and, when you call them, the read-state
+update and the message form below. Reading a thread does not change unread markers or
 read receipts. Examples use invented data.
 
 `{C}` is the child's base path: `/parent/{id}/{slug}`, e.g.
@@ -116,6 +116,38 @@ Some teachers write free text instead of a table: `<p><strong>Dansk</strong></p>
   a thread sends `selectionState[MessageIds][]=<LatestInboxMessageId>` instead.
   This is what the web page posts for "Markér som læst" (`skoleintra.js`,
   `sendUpdateReadStateRequest`). The answer body is empty.
+* Recipients: `GET {C}/messages/Recipients/{Group}` → JSON list
+  `[{EncodedId, Name, IsActive, ChildItems}]`. The library reads `Staff`
+  (`EncodedId` is the initials, e.g. `KH`) and `SchoolManagement`. The page
+  also knows `Students`, `Parents`, `JointRecipient`, `StaffTeam` and
+  `ParentClassCouncil`.
+* New message (writes): `GET {C}/messages/create/message?type=Conversations&pageIndex=1`
+  shows a form that posts back to the same URL. Fields, in order: three recipient
+  pickers (`RecipientsGroup`, `RecipientsSubGroup`, `ShowInactiveUsers`, then
+  `ComposeMessage.RecipientsEncodedIds` / `CcRecipientsEncodedIds` /
+  `BccRecipientsEncodedIds`), `ComposeMessage.DraftMessageId=0`,
+  `NewMessageType=New`, `MessageTabType=Conversations`,
+  `ForwardOrReplyMessageId=0`, `ComposeMessage.Subject` (max 50),
+  `ComposeMessage.MessageBody` (HTML from CKEditor), `ComposeMessage.AttachmentsJson`,
+  `UploadResultsJson`. The "Send" and "Kladde" buttons add
+  `ComposeMessage.MessagePostAction=Send|Draft` (`SetFormActionIfMultipleSubmit`).
+  No antiforgery token. Recipients are comma separated ids (`KH,MM`); the
+  page's own picker posts JSON (`[{"Identifier":"KH","Name":…,"Type":0}]`),
+  which the server answers with HTTP 500 on the draft endpoint. After a
+  successful post the server redirects to `{C}/messages/conversations/1`; a
+  rejected message shows the form again with `.validation-summary-errors`.
+* Reply (writes): `GET {C}/messages/conversations/replyall?threadId=…&messageId=<LatestInboxMessageId>&all=false`
+  ("Svar"; `all=true` is "Svar alle"). The same form, prefilled with
+  `NewMessageType=Reply`, `ForwardOrReplyMessageId`, the thread subject (no prefix), the
+  sender's id and a quote of the message (after an empty `<p><br></p>`) in
+  the body. It posts to the same URL without `all`. Opening it marks the
+  thread as read. Reply drafts (both buttons and the ajax endpoint) answer
+  HTTP 500.
+* Drafts: `POST {C}/messages/create/message/draft` (ajax autosave, same fields)
+  → `{"draftMesssageId": n}` (sic); list `{C}/messages/draft`, open
+  `{C}/messages/draft/message/{n}`, delete `POST {C}/messages/delete/message/draft`
+  with `draftMessageId`. The library uses none of them; they were how the
+  message form was tested without sending anything.
 * Paging (`getconversationsbypageindex`) answered HTTP 500 in our tests; the
   library uses search to reach older messages.
 

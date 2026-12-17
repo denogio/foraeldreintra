@@ -9,8 +9,10 @@ from conftest import BASE_URL, HOME_URL, fixture_text
 from pdf_factory import make_sfo_plan_pdf
 
 from foraeldreintra import client as client_module
+from foraeldreintra import parsers
 from foraeldreintra.client import (
     ForaeldreIntraClient,
+    message_html,
     normalize_school_url,
     pick_plan_attachments,
     plan_kind,
@@ -21,7 +23,7 @@ from foraeldreintra.exceptions import (
     InvalidCredentialsError,
     LayoutError,
 )
-from foraeldreintra.models import Child, Link
+from foraeldreintra.models import Child, Link, Recipient
 from foraeldreintra.text import TZ
 
 CHILD_PATH = f"{BASE_URL}/parent/1001/Anna_B%C3%B8gh"
@@ -450,6 +452,216 @@ async def test_mark_read_http_error_raises(
 async def _inbox(client: ForaeldreIntraClient, mocked: aioresponses, anna: Child) -> list:  # type: ignore[type-arg]
     mock_html(mocked, f"{CHILD_PATH}/messages/conversations", "inbox.html")
     return await client.conversations(anna)
+
+
+# ----------------------------------------------------------------------------- writing messages
+
+REPLY_PAGE = re.compile(r".*/messages/conversations/replyall\?.*all=false.*")
+REPLY_ACTION = f"{CHILD_PATH}/messages/conversations/replyall?threadId=9002&messageId=4999"
+QUOTE = "<div style='color:#545454;'><b>Bent Lund</b> skrev:<br/>Invitation til julefest.</div>"
+NEW_PAGE = f"{CHILD_PATH}/messages/create/message?type=Conversations&pageIndex=1"
+KAREN = Recipient(id="KH", name="Karen Holm", group="Staff")
+SOREN = Recipient(id="SK", name="Søren Kjær", group="Staff")
+
+
+def _sent_back_to_inbox(mocked: aioresponses, action: str) -> None:
+    inbox = "/parent/1001/Anna_B%C3%B8gh/messages/conversations"
+    mocked.post(action, status=302, headers={"Location": inbox})
+    mock_html(mocked, f"{CHILD_PATH}/messages/conversations", "inbox.html")
+
+
+def _form_posts(mocked: aioresponses) -> list[list[tuple[str, str]]]:
+    return [
+        call.kwargs["data"]
+        for (method, url), calls in mocked.requests.items()
+        if method == "POST" and "/messages/" in url.path
+        for call in calls
+    ]
+
+
+def test_message_html() -> None:
+    assert message_html("Hej Karen\r\n\r\nAnna er syg <i dag> & i morgen.\nHilsen\n\n\n") == (
+        "<p>Hej Karen</p><p>Anna er syg &lt;i dag&gt; &amp; i morgen.<br />Hilsen</p>"
+    )
+
+
+def test_compose_form_reads_a_textarea_like_a_browser() -> None:
+    page = (
+        '<form action="send" method="post"><textarea name="ComposeMessage.MessageBody">\n'
+        "Hej\n</textarea></form>"
+    )
+    action, fields = parsers.parse_compose_form(page, f"{CHILD_PATH}/messages/x")
+    assert action == f"{CHILD_PATH}/messages/send"
+    assert fields == [("ComposeMessage.MessageBody", "Hej\n")]
+
+
+async def test_message_recipients(
+    client: ForaeldreIntraClient, mocked: aioresponses, anna: Child
+) -> None:
+    mock_login(mocked)
+    mock_json(mocked, f"{CHILD_PATH}/messages/Recipients/Staff", "recipients_staff.json")
+    mock_json(
+        mocked, f"{CHILD_PATH}/messages/Recipients/SchoolManagement", "recipients_management.json"
+    )
+    recipients = await client.message_recipients(anna)
+    assert [(r.id, r.name, r.group) for r in recipients] == [
+        ("KH", "Karen Holm", "Staff"),
+        ("MM", "Mette Madsen", "Staff"),
+        ("SK", "Søren Kjær", "Staff"),
+        ("LL", "Lise Leder", "SchoolManagement"),
+    ]
+
+
+async def test_reply_posts_the_web_pages_form(
+    client: ForaeldreIntraClient, mocked: aioresponses, anna: Child
+) -> None:
+    mock_login(mocked)
+    conversation = (await _inbox(client, mocked, anna))[1]
+    mock_html(mocked, REPLY_PAGE, "compose_reply.html")
+    _sent_back_to_inbox(mocked, REPLY_ACTION)
+    await client.reply(anna, conversation, "Tak, vi har styr på det.\nHilsen Bøgh")
+    (page_url,) = [u for (m, u) in mocked.requests if m == "GET" and "replyall" in u.path]
+    # The latest message the parent received, not the parent's own latest message.
+    assert dict(page_url.query) == {"threadId": "9002", "messageId": "4999", "all": "false"}
+    (fields,) = _form_posts(mocked)
+    picker = [
+        ("RecipientsGroup", "Empty"),
+        ("RecipientsSubGroup", ""),
+        ("RecipientsSubGroup", ""),
+        ("ShowInactiveUsers", "false"),
+    ]
+    assert fields == [
+        *picker,
+        ("ComposeMessage.RecipientsEncodedIds", "!4711"),
+        *picker,
+        ("ComposeMessage.CcRecipientsEncodedIds", ""),
+        *picker,
+        ("ComposeMessage.BccRecipientsEncodedIds", ""),
+        ("ComposeMessage.DraftMessageId", "0"),
+        ("NewMessageType", "Reply"),
+        ("MessageTabType", "Conversations"),
+        ("ForwardOrReplyMessageId", "4999"),
+        ("ComposeMessage.Subject", "Pakkeliste til lejrskolen"),
+        ("ComposeMessage.MessageBody", "<p>Tak, vi har styr på det.<br />Hilsen Bøgh</p>" + QUOTE),
+        ("ComposeMessage.AttachmentsJson", ""),
+        ("UploadResultsJson", ""),
+        ("ComposeMessage.MessagePostAction", "Send"),
+    ]
+
+
+async def test_send_message_fills_in_recipients_and_subject(
+    client: ForaeldreIntraClient, mocked: aioresponses, anna: Child
+) -> None:
+    mock_login(mocked)
+    mock_html(mocked, NEW_PAGE, "compose_new.html")
+    _sent_back_to_inbox(mocked, NEW_PAGE)
+    await client.send_message(anna, [KAREN, SOREN, KAREN], "  Syg i dag ", "Anna er syg i dag.")
+    (fields,) = _form_posts(mocked)
+    sent = dict(fields)
+    assert sent["ComposeMessage.RecipientsEncodedIds"] == "KH,SK"
+    assert sent["ComposeMessage.CcRecipientsEncodedIds"] == ""
+    assert sent["ComposeMessage.Subject"] == "Syg i dag"
+    assert sent["ComposeMessage.MessageBody"] == "<p>Anna er syg i dag.</p>"
+    assert sent["NewMessageType"] == "New"
+    assert fields[-1] == ("ComposeMessage.MessagePostAction", "Send")
+    assert [name for name, _ in fields].count("ComposeMessage.MessagePostAction") == 1
+
+
+@pytest.mark.parametrize(
+    ("recipients", "subject", "text"),
+    [
+        ([], "Syg", "Anna er syg."),
+        ([KAREN], "   ", "Anna er syg."),
+        ([KAREN], "x" * 51, "Anna er syg."),
+        ([KAREN], "Syg", " \n "),
+    ],
+)
+async def test_send_message_refuses_incomplete_messages(
+    client: ForaeldreIntraClient,
+    mocked: aioresponses,
+    anna: Child,
+    recipients: list[Recipient],
+    subject: str,
+    text: str,
+) -> None:
+    mock_login(mocked)
+    mock_html(mocked, NEW_PAGE, "compose_new.html")
+    with pytest.raises(ValueError):
+        await client.send_message(anna, recipients, subject, text)
+    assert _form_posts(mocked) == []
+
+
+async def test_reply_falls_back_to_the_latest_message(
+    client: ForaeldreIntraClient, mocked: aioresponses, anna: Child
+) -> None:
+    mock_login(mocked)
+    conversation = replace((await _inbox(client, mocked, anna))[1], latest_inbox_message_id=0)
+    mock_html(mocked, REPLY_PAGE, "compose_reply.html")
+    _sent_back_to_inbox(mocked, REPLY_ACTION)
+    await client.reply(anna, conversation, "Tak")
+    (page_url,) = [u for (m, u) in mocked.requests if m == "GET" and "replyall" in u.path]
+    assert page_url.query["messageId"] == "5002"
+
+
+async def test_reply_needs_a_thread(
+    client: ForaeldreIntraClient, mocked: aioresponses, anna: Child
+) -> None:
+    mock_login(mocked)
+    conversation = replace((await _inbox(client, mocked, anna))[1], thread_id="")
+    with pytest.raises(ValueError):
+        await client.reply(anna, conversation, "Tak")
+
+
+async def test_rejected_message_raises_with_the_schools_reason(
+    client: ForaeldreIntraClient, mocked: aioresponses, anna: Child
+) -> None:
+    mock_login(mocked)
+    mock_html(mocked, NEW_PAGE, "compose_new.html")
+    mocked.post(NEW_PAGE, body=fixture_text("compose_rejected.html"), content_type="text/html")
+    with pytest.raises(CommunicationError, match="mindst én modtager"):
+        await client.send_message(anna, [KAREN], "Syg", "Anna er syg.")
+
+
+async def test_form_shown_again_without_a_reason_raises(
+    client: ForaeldreIntraClient, mocked: aioresponses, anna: Child
+) -> None:
+    mock_login(mocked)
+    mock_html(mocked, NEW_PAGE, "compose_new.html")
+    mocked.post(NEW_PAGE, body=fixture_text("compose_new.html"), content_type="text/html")
+    with pytest.raises(CommunicationError, match="did not accept"):
+        await client.send_message(anna, [KAREN], "Syg", "Anna er syg.")
+
+
+async def test_message_is_not_sent_twice_when_the_session_expired(
+    client: ForaeldreIntraClient, mocked: aioresponses, anna: Child
+) -> None:
+    mock_login(mocked)
+    mock_html(mocked, NEW_PAGE, "compose_new.html")
+    mocked.post(NEW_PAGE, status=302, headers={"Location": "/Account/IdpLogin"})
+    mocked.get(LOGIN_URL, body=fixture_text("login.html"), content_type="text/html")
+    with pytest.raises(AuthenticationError):
+        await client.send_message(anna, [KAREN], "Syg", "Anna er syg.")
+    assert len(_form_posts(mocked)) == 1
+
+
+async def test_send_http_error_raises(
+    client: ForaeldreIntraClient, mocked: aioresponses, anna: Child
+) -> None:
+    mock_login(mocked)
+    mock_html(mocked, NEW_PAGE, "compose_new.html")
+    mocked.post(NEW_PAGE, status=500)
+    with pytest.raises(CommunicationError):
+        await client.send_message(anna, [KAREN], "Syg", "Anna er syg.")
+
+
+async def test_page_without_a_message_form_raises_layout_error(
+    client: ForaeldreIntraClient, mocked: aioresponses, anna: Child
+) -> None:
+    mock_login(mocked)
+    mock_html(mocked, NEW_PAGE, "inbox.html")
+    with pytest.raises(LayoutError):
+        await client.send_message(anna, [KAREN], "Syg", "Anna er syg.")
+    assert _form_posts(mocked) == []
 
 
 async def test_calendar_events(

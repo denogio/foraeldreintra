@@ -207,6 +207,17 @@ class Conversation(_Model):
 
 
 @dataclass(frozen=True, slots=True)
+class Recipient(_Model):
+    """Someone at the school a parent can write to."""
+
+    id: str
+    """The school's encoded id, e.g. a teacher's initials."""
+    name: str
+    group: str
+    """``Staff`` or ``SchoolManagement``."""
+
+
+@dataclass(frozen=True, slots=True)
 class Message(_Model):
     id: int
     thread_id: str

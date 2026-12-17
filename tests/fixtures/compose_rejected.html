@@ -1,0 +1,40 @@
+<!DOCTYPE html>
+<html><head><title>Ny besked</title></head>
+<body>
+  <form action="/Search" method="get"><input name="q" type="text" value="" /></form>
+  <div class="validation-summary-errors"><ul><li>Du skal v&#230;lge mindst &#233;n modtager.</li></ul></div>
+  <form action="/parent/1001/Anna_B%C3%B8gh/messages/create/message?type=Conversations&amp;pageIndex=1" method="post">
+    <div class="sk-newmessage-recipients">
+      <select name="RecipientsGroup"><option selected="selected" value="Empty">?</option><option value="Staff">Medarbejdere</option></select>
+      <select name="RecipientsSubGroup"><option value="">V&#230;lg</option></select>
+      <input name="RecipientsSubGroup" type="hidden" value="" />
+      <input class="sk-icheck-input" id="showInactiveUsersCheckbox_main" name="ShowInactiveUsers" type="checkbox" value="true" />
+      <input name="ShowInactiveUsers" type="hidden" value="false" />
+      <input id="recipientsHiddenClientId_main" name="ComposeMessage.RecipientsEncodedIds" type="hidden" value="" />
+      <select name="RecipientsGroup"><option selected="selected" value="Empty">?</option><option value="Staff">Medarbejdere</option></select>
+      <select name="RecipientsSubGroup"><option value="">V&#230;lg</option></select>
+      <input name="RecipientsSubGroup" type="hidden" value="" />
+      <input class="sk-icheck-input" id="showInactiveUsersCheckbox_cc" name="ShowInactiveUsers" type="checkbox" value="true" />
+      <input name="ShowInactiveUsers" type="hidden" value="false" />
+      <input id="recipientsHiddenClientId_cc" name="ComposeMessage.CcRecipientsEncodedIds" type="hidden" value="" />
+      <select name="RecipientsGroup"><option selected="selected" value="Empty">?</option><option value="Staff">Medarbejdere</option></select>
+      <select name="RecipientsSubGroup"><option value="">V&#230;lg</option></select>
+      <input name="RecipientsSubGroup" type="hidden" value="" />
+      <input class="sk-icheck-input" id="showInactiveUsersCheckbox_bcc" name="ShowInactiveUsers" type="checkbox" value="true" />
+      <input name="ShowInactiveUsers" type="hidden" value="false" />
+      <input id="recipientsHiddenClientId_bcc" name="ComposeMessage.BccRecipientsEncodedIds" type="hidden" value="" />
+    </div>
+    <input id="ComposeMessage_DraftMessageId" name="ComposeMessage.DraftMessageId" type="hidden" value="0" />
+    <input id="NewMessageType" name="NewMessageType" type="hidden" value="New" />
+    <input id="MessageTabType" name="MessageTabType" type="hidden" value="Conversations" />
+    <input id="ForwardOrReplyMessageId" name="ForwardOrReplyMessageId" type="hidden" value="0" />
+    <input class="sk-new-message-text-input" id="ComposeMessage_Subject" maxlength="50" name="ComposeMessage.Subject" required="" type="text" value="" />
+    <textarea cols="20" id="ComposeMessage_MessageBody" name="ComposeMessage.MessageBody" rows="10" style="display:none;">
+</textarea>
+    <input id="ComposeMessage_AttachmentsJson" name="ComposeMessage.AttachmentsJson" type="hidden" value="" />
+    <input id="UploadResultsJson" name="UploadResultsJson" type="hidden" value="" />
+    <input name="LegacyField" type="hidden" value="old" disabled="disabled" />
+    <input id="SendMessageOkOrCancelOkButtonId" type="submit" value="Send" data-property-name="ComposeMessage.MessagePostAction" data-action-type="Send" />
+    <input name="DraftButton" type="submit" value="Kladde" data-property-name="ComposeMessage.MessagePostAction" data-action-type="Draft" />
+  </form>
+</body></html>

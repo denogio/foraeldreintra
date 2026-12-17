@@ -8,8 +8,9 @@ import json
 import logging
 import re
 import time
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from datetime import date, datetime, timedelta
+from html import escape
 from types import TracebackType
 from typing import Any, Self
 from urllib.parse import quote, unquote, urljoin, urlsplit
@@ -34,6 +35,7 @@ from .models import (
     Message,
     MonthlyPlan,
     MonthlyPlanRef,
+    Recipient,
     Timetable,
     WeekPlan,
 )
@@ -61,9 +63,10 @@ def normalize_school_url(value: str) -> str:
 class ForaeldreIntraClient:
     """Client for one parent login.
 
-    Everything is read-only except :meth:`mark_read`, the one call that changes
-    anything at the school. The client logs in lazily and renews an expired
-    session once per request.
+    Everything is read-only except :meth:`mark_read`, :meth:`reply` and
+    :meth:`send_message`, the only calls that change anything at the school.
+    The client logs in lazily and renews an expired session once per request;
+    a message is never sent twice.
     Use it as an async context manager when it owns its HTTP session::
 
         async with ForaeldreIntraClient("minskole", "user", "pass") as client:
@@ -143,7 +146,7 @@ class ForaeldreIntraClient:
         method: str,
         url: str,
         *,
-        data: dict[str, str] | None = None,
+        data: dict[str, str] | list[tuple[str, str]] | None = None,
         headers: dict[str, str] | None = None,
     ) -> tuple[int, str, str, bytes]:
         await self._wait_turn()
@@ -430,6 +433,73 @@ class ForaeldreIntraClient:
         data["isRead"] = "true" if read else "false"
         await self._post_ajax(f"{child.path}/messages/UpdateMessagesReadState", data)
 
+    async def message_recipients(self, child: Child) -> list[Recipient]:
+        """Staff and school management the parent can write to, as the "+" picker lists them."""
+        recipients: dict[str, Recipient] = {}
+        for group in ("Staff", "SchoolManagement"):
+            payload = await self._get_json(f"{child.path}/messages/Recipients/{group}")
+            for recipient in parsers.parse_recipients(payload, group):
+                recipients.setdefault(recipient.id, recipient)
+        return list(recipients.values())
+
+    async def reply(self, child: Child, conversation: Conversation, text: str) -> None:
+        """Reply to the sender of a thread, like "Svar" on the web page.
+
+        This sends a message to the school. The reply goes to the sender of the
+        latest message the parent received, never to everyone in the thread, and
+        quotes that message below the text like the web page does. Opening the
+        reply form marks the thread as read at the school.
+        """
+        message_id = conversation.latest_inbox_message_id or conversation.latest_message_id
+        if not conversation.thread_id or not message_id:
+            raise ValueError("The conversation has no thread id or message id")
+        page = (
+            f"{self.base_url}{child.path}/messages/conversations/replyall"
+            f"?threadId={quote(conversation.thread_id)}"
+            f"&messageId={message_id}&all=false"
+        )
+        action, fields = parsers.parse_compose_form(await self._get_html(page), page)
+        await self._submit_message(action, _with_message(fields, text=text))
+
+    async def send_message(
+        self,
+        child: Child,
+        recipients: Sequence[Recipient],
+        subject: str,
+        text: str,
+    ) -> None:
+        """Write a new message, like "Ny besked" on the web page.
+
+        This sends a message to the school. ``recipients`` come from
+        :meth:`message_recipients` for the same child.
+        """
+        subject = subject.strip()
+        if not recipients:
+            raise ValueError("A message needs at least one recipient")
+        if not subject:
+            raise ValueError("A message needs a subject")
+        if len(subject) > SUBJECT_MAX_LENGTH:
+            raise ValueError(f"The subject is longer than {SUBJECT_MAX_LENGTH} characters")
+        page = f"{self.base_url}{child.path}/messages/create/message?type=Conversations&pageIndex=1"
+        action, fields = parsers.parse_compose_form(await self._get_html(page), page)
+        # Comma separated ids, the same format the reply page fills in. (The
+        # page's own picker posts JSON, which the draft endpoint rejects.)
+        ids = ",".join(dict.fromkeys(r.id for r in recipients))
+        fields = _with_message(fields, text=text, subject=subject, recipients=ids)
+        await self._submit_message(action, fields)
+
+    async def _submit_message(self, action: str, fields: list[tuple[str, str]]) -> None:
+        """Post a filled-in message form once. Never retried, so a message is not sent twice."""
+        status, final_url, content_type, body = await self._send("POST", action, data=fields)
+        if status >= 400:
+            raise CommunicationError(f"HTTP {status} when sending the message")
+        if self._is_login_page(final_url, content_type, body):
+            self._logged_in = False
+            raise AuthenticationError("The session expired before the message was sent")
+        reason = parsers.compose_rejection(self._decode(body))
+        if reason:
+            raise CommunicationError(f"The school did not accept the message: {reason}")
+
     async def download(self, attachment: Link | str) -> bytes:
         """Download a school file (message attachment, homework file …)."""
         url = attachment.url if isinstance(attachment, Link) else attachment
@@ -495,6 +565,45 @@ class ForaeldreIntraClient:
         if kind == "Månedsplan":
             kind = ref.kind
         return dataclasses.replace(plan, kind=kind)
+
+
+_EMPTY_FIRST_LINE = re.compile(r"^\s*<p>(?:\s|&nbsp;|<br\s*/?>)*</p>")
+SUBJECT_MAX_LENGTH = 50
+"""The web page's limit for a message subject."""
+
+
+def message_html(text: str) -> str:
+    """Plain text as the HTML the web page's editor sends: paragraphs and line breaks."""
+    paragraphs = [p.strip() for p in re.split(r"\n\s*\n", text.replace("\r\n", "\n"))]
+    return "".join(
+        "<p>" + "<br />".join(escape(line) for line in p.split("\n")) + "</p>"
+        for p in paragraphs
+        if p
+    )
+
+
+def _with_message(
+    fields: list[tuple[str, str]],
+    *,
+    text: str,
+    subject: str | None = None,
+    recipients: str | None = None,
+) -> list[tuple[str, str]]:
+    if not text.strip():
+        raise ValueError("The message is empty")
+    prefilled = next((value for name, value in fields if name == parsers.COMPOSE_BODY), "")
+    values = {
+        # The text goes where the cursor starts: above what the page filled in
+        # (on a reply, the quoted message after one empty paragraph).
+        parsers.COMPOSE_BODY: message_html(text) + _EMPTY_FIRST_LINE.sub("", prefilled, count=1),
+        "ComposeMessage.MessagePostAction": "Send",
+    }
+    if subject is not None:
+        values["ComposeMessage.Subject"] = subject
+    if recipients is not None:
+        values["ComposeMessage.RecipientsEncodedIds"] = recipients
+    result = [(name, values.pop(name, value)) for name, value in fields]
+    return result + list(values.items())
 
 
 def pick_plan_attachments(attachments: Iterable[Link], subject: str = "") -> list[Link]:

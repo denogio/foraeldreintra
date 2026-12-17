@@ -2,7 +2,8 @@
 
 Credentials come from the environment (``FORAELDREINTRA_SCHOOL``,
 ``FORAELDREINTRA_USERNAME``, ``FORAELDREINTRA_PASSWORD``) or are asked for.
-The password is never printed. Every command is read-only.
+The password is never printed. Every command is read-only except ``mark-read``.
+The command line cannot send messages; use the client for that.
 """
 
 from __future__ import annotations
@@ -57,6 +58,7 @@ def _parser() -> argparse.ArgumentParser:
     )
     mr.add_argument("thread_id", help="thread id, as shown by the messages command")
     mr.add_argument("--unread", action="store_true", help="mark as unread instead")
+    sub.add_parser("recipients", help="staff and school management you can write to")
     c = sub.add_parser("calendar", help="school calendar")
     c.add_argument("--days", type=int, default=30)
     mp = sub.add_parser("monthly-plans", help="monthly plans (PDF attachments in messages)")
@@ -127,6 +129,8 @@ async def _command(client: ForaeldreIntraClient, child: Child, args: argparse.Na
             (c for c in await client.conversations(child) if c.thread_id == args.thread_id), None
         )
         return {"thread_id": args.thread_id, "is_unread": after.is_unread if after else None}
+    if cmd == "recipients":
+        return [r.to_dict() for r in await client.message_recipients(child)]
     if cmd == "calendar":
         today = datetime.now(TZ).date()
         events = await client.calendar_events(child, today, today + timedelta(days=args.days))
@@ -175,6 +179,9 @@ def _print_text(command: str, data: Any) -> None:
                 flag = "*" if m["is_unread"] else " "
                 clip = " [bilag]" if m["has_attachments"] else ""
                 print(f" {flag}{m['date_text']:>12}  {m['sender']}: {m['subject']}{clip}")
+        elif command == "recipients":
+            for r in value:
+                print(f"  {r['id']:>6}  {r['name']}")
         elif command == "calendar":
             for e in value:
                 print(f"  {e['start'][:16]}  {e['title']}")

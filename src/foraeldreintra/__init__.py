@@ -22,6 +22,7 @@ from .models import (
     MonthlyPlan,
     MonthlyPlanDay,
     MonthlyPlanRef,
+    Recipient,
     Timetable,
     WeekPlan,
     WeekPlanDay,
@@ -29,7 +30,7 @@ from .models import (
 )
 from .weekplan_tasks import extract_tasks, llm_prompt, tasks_from_llm
 
-__version__ = "0.2.0"
+__version__ = "0.3.0"
 
 __all__ = [
     "AuthenticationError",
@@ -51,6 +52,7 @@ __all__ = [
     "MonthlyPlanRef",
     "NotAvailableError",
     "PdfSupportMissingError",
+    "Recipient",
     "Timetable",
     "WeekPlan",
     "WeekPlanDay",

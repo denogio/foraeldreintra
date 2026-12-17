@@ -21,6 +21,7 @@ from .models import (
     LessonPlan,
     Link,
     Message,
+    Recipient,
     Timetable,
     WeekPlan,
     WeekPlanDay,
@@ -590,6 +591,80 @@ def _recipients(raw: Any) -> list[str]:
                 elif isinstance(value, dict):
                     names.append(clean(value.get("Name") or value.get("Text") or ""))
     return [n for n in names if n]
+
+
+def parse_recipients(payload: Any, group: str) -> list[Recipient]:
+    """Parse ``…/messages/Recipients/<group>``: the people the "+" picker offers."""
+    if not isinstance(payload, list):
+        raise LayoutError(f"Unexpected recipients response for {group}")
+    recipients: list[Recipient] = []
+    for raw in payload:
+        if not isinstance(raw, dict) or raw.get("IsActive") is False:
+            continue
+        rid = str(raw.get("EncodedId") or "").strip()
+        name = clean(html_lib.unescape(str(raw.get("Name") or "")))
+        if rid and name:
+            recipients.append(Recipient(id=rid, name=name, group=group))
+    return recipients
+
+
+COMPOSE_BODY = "ComposeMessage.MessageBody"
+_SKIPPED_INPUTS = {"submit", "button", "image", "reset", "file"}
+_REJECTION_SELECTORS = (
+    ".validation-summary-errors",
+    ".field-validation-error",
+    ".ccl-feedback-error",
+)
+
+
+def parse_compose_form(page_html: str, page_url: str) -> tuple[str, list[tuple[str, str]]]:
+    """The message form on a "new message" or "reply" page, as the browser would submit it.
+
+    Returns the absolute form action and the fields in document order. Names can
+    repeat (the page has three recipient pickers), so the fields are pairs.
+    """
+    soup = BeautifulSoup(page_html, "html.parser")
+    form = next(
+        (f for f in soup.find_all("form") if f.find("textarea", {"name": COMPOSE_BODY})), None
+    )
+    if form is None:
+        raise LayoutError("Page has no message form")
+    fields: list[tuple[str, str]] = []
+    for control in form.find_all(["input", "select", "textarea"]):
+        name = control.get("name")
+        if not name or control.has_attr("disabled"):
+            continue
+        if control.name == "input":
+            kind = str(control.get("type") or "text").lower()
+            if kind in _SKIPPED_INPUTS:
+                continue
+            checkable = kind in ("checkbox", "radio")
+            if checkable and not control.has_attr("checked"):
+                continue
+            fields.append((str(name), str(control.get("value", "on" if checkable else ""))))
+        elif control.name == "select":
+            options = control.find_all("option")
+            chosen = [o for o in options if o.has_attr("selected")] or options[:1]
+            for option in chosen:
+                value = option.get("value")
+                fields.append((str(name), str(value if value is not None else option.get_text())))
+        else:
+            # Like a browser, drop the one newline right after <textarea>.
+            text = control.get_text()
+            fields.append((str(name), text[1:] if text.startswith("\n") else text))
+    return urljoin(page_url, str(form.get("action") or page_url)), fields
+
+
+def compose_rejection(page_html: str) -> str | None:
+    """Why the school showed the message form again after a send, or ``None`` if it did not."""
+    soup = BeautifulSoup(page_html, "html.parser")
+    if soup.find("textarea", {"name": COMPOSE_BODY}) is None:
+        return None
+    for selector in _REJECTION_SELECTORS:
+        element = soup.select_one(selector)
+        if element is not None and clean(element.get_text(" ")):
+            return clean(element.get_text(" "))
+    return "the message form came back without an explanation"
 
 
 def parse_thread(payload: Any, thread_id: str, base_url: str = "") -> list[Message]:

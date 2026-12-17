@@ -1,0 +1,32 @@
+[
+ {
+  "EncodedId": "KH",
+  "Name": "Karen Holm",
+  "IsActive": true,
+  "ChildItems": null
+ },
+ {
+  "EncodedId": "MM",
+  "Name": "Mette Madsen",
+  "IsActive": true,
+  "ChildItems": null
+ },
+ {
+  "EncodedId": "OB",
+  "Name": "Ole Bager",
+  "IsActive": false,
+  "ChildItems": null
+ },
+ {
+  "EncodedId": "",
+  "Name": "Uden id",
+  "IsActive": true,
+  "ChildItems": null
+ },
+ {
+  "EncodedId": "SK",
+  "Name": "S&#248;ren Kj&#230;r",
+  "IsActive": true,
+  "ChildItems": null
+ }
+]
